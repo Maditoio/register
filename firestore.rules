@@ -1,0 +1,81 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Helper function to validate string length
+    function isValidStringLength(str, minLen, maxLen) {
+      return str is string && str.size() >= minLen && str.size() <= maxLen;
+    }
+    
+    // Helper function to get user's embassy
+    function getUserEmbassy() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.embassyCode;
+    }
+    
+    // Helper function to get user's role
+    function getUserRole() {
+      let userDoc = get(/databases/$(database)/documents/users/$(request.auth.uid));
+      return userDoc.data.role;
+    }
+    
+    // Helper function to check if user doc exists
+    function userExists() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+    
+    // Users collection - authenticated users can read their own profile, super admins can write
+    match /users/{userId} {
+      allow read: if request.auth != null && (request.auth.uid == userId || (userExists() && getUserRole() == 'super_admin'));
+      // Allow write if: super admin OR creating own profile for first time
+      allow create: if request.auth != null && (
+        request.auth.uid == userId || 
+        (userExists() && getUserRole() == 'super_admin')
+      );
+      allow update: if request.auth != null && (
+        request.auth.uid == userId || 
+        (userExists() && getUserRole() == 'super_admin')
+      );
+      allow delete: if request.auth != null && userExists() && getUserRole() == 'super_admin';
+    }
+    
+    // Embassies collection - authenticated users can read, only super admins can write
+    match /embassies/{embassyId} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null && userExists() && getUserRole() == 'super_admin';
+    }
+    
+    // Visitors collection - authenticated users can only access their embassy's data
+    match /visitors/{visitorId} {
+      // Create: Must be authenticated and embassy code must match user's embassy
+      allow create: if request.auth != null
+        && request.resource.data.embassyCode == getUserEmbassy()
+        // Validation
+        && request.resource.data.keys().hasAll(['cardNumber', 'name', 'phoneNumber', 'reasonForVisit', 'timestamp', 'embassyCode'])
+        && request.resource.data.cardNumber is string
+        && int(request.resource.data.cardNumber) >= 1
+        && int(request.resource.data.cardNumber) <= 200
+        && isValidStringLength(request.resource.data.name, 2, 100)
+        && isValidStringLength(request.resource.data.phoneNumber, 7, 20)
+        && isValidStringLength(request.resource.data.reasonForVisit, 1, 100)
+        && (!request.resource.data.keys().hasAny(['numberOfChildren']) 
+            || (request.resource.data.numberOfChildren is int 
+                && request.resource.data.numberOfChildren >= 1 
+                && request.resource.data.numberOfChildren <= 100));
+      
+      // Read: Only if visitor belongs to user's embassy
+      allow read: if request.auth != null 
+        && resource.data.embassyCode == getUserEmbassy();
+      
+      // Update: Only if visitor belongs to user's embassy (for checkout)
+      allow update: if request.auth != null 
+        && resource.data.embassyCode == getUserEmbassy();
+      
+      // Delete: Never allow deletes
+      allow delete: if false;
+    }
+    
+    // Add your other existing collection rules below this line
+    // ...
+    
+  }
+}
